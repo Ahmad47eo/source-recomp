@@ -1,0 +1,119 @@
+name: Build Portal 2 iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-portal2-ios:
+    runs-on: macos-15
+    timeout-minutes: 360
+
+    env:
+      P2_LINUX_DEPOT_URL: ${{ secrets.P2_LINUX_DEPOT_URL }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Check private Linux depot URL
+        run: |
+          if [ -z "${P2_LINUX_DEPOT_URL}" ]; then
+            echo "::error::Set the P2_LINUX_DEPOT_URL repository secret first."
+            exit 1
+          fi
+
+      - name: Install build tools
+        run: |
+          brew install cmake ninja
+
+      - name: Download Portal 2 Linux depot
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/p2-linux
+          curl --fail --location --retry 3 "${P2_LINUX_DEPOT_URL}" -o /tmp/portal2-linux.tar
+          if file /tmp/portal2-linux.tar | grep -qi 'Zip archive'; then
+            mkdir -p /tmp/p2-linux/unpacked
+            unzip -q /tmp/portal2-linux.tar -d /tmp/p2-linux/unpacked
+          else
+            mkdir -p /tmp/p2-linux/unpacked
+            tar -xf /tmp/portal2-linux.tar -C /tmp/p2-linux/unpacked
+          fi
+
+          LINUX_ROOT="$(
+            python3 - <<'PY'
+          from pathlib import Path
+          root = Path("/tmp/p2-linux/unpacked")
+          candidates = list(root.rglob("bin/linux32/engine.so"))
+          for engine in candidates:
+              p = engine.parent.parent.parent
+              if (p / "bin/linux32/engine.so").is_file() and (p / "portal2/bin/linux32/server.so").is_file():
+                  print(p)
+                  break
+          else:
+              raise SystemExit("Could not find a complete Portal 2 Linux depot (engine.so + portal2/bin/linux32/server.so)")
+          PY
+          )"
+          echo "linux_root=$LINUX_ROOT"
+          echo "LINUX_ROOT=$LINUX_ROOT" >> "$GITHUB_ENV"
+
+      - name: Write local build config
+        run: |
+          mkdir -p config
+          python3 - <<'PY'
+          import json, os
+          cfg = {
+              "game": "portal2",
+              "linux_root": os.environ["LINUX_ROOT"],
+              "steam_appid": 620,
+              "depot_id": 661
+          }
+          with open("config/local.json", "w") as f:
+              json.dump(cfg, f, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Prepare Portal 2 Linux modules
+        run: |
+          python3 tools/gameprep.py --game portal2 --config config/local.json
+
+      - name: Build iOS dependencies
+        run: |
+          P2_IOS_DEPS="$GITHUB_WORKSPACE/../work/ios-deps"
+          export P2_IOS_DEPS
+          bash ios/deps/build.sh device
+
+      - name: Build unsigned arm64 iPhone app
+        run: |
+          python3 tools/build_ios.py             --game portal2             --target device             --release             --unsigned             --deps "$GITHUB_WORKSPACE/../work/ios-deps/device"
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/ipa
+          mkdir -p /tmp/ipa/Payload
+          cp -R build/ios/device/Portal2.app /tmp/ipa/Payload/
+          cd /tmp/ipa
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/Portal2-iOS-unsigned.ipa" Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Portal2-iOS-unsigned
+          path: Portal2-iOS-unsigned.ipa
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Portal2-iOS-build-logs
+          path: |
+            build/ios/device/
+            build/game/
+            /tmp/p2-linux/
+          retention-days: 1
+          if-no-files-found: ignore
