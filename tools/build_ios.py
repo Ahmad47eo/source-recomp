@@ -61,6 +61,8 @@ def main():
                          'P2_IOS_DEBUG_UV, P2_IOS_PROBE_FRAMES, P2_IOS_SKIP_DRAWS, P2_IOS_DRAW_LOG, P2_IOS_SRGB_TRACE; '
                          'docs/ios.md); also P2_IOS_GL_DEBUG=1 in the environment')
     ap.add_argument('--deps', type=Path, help='dependency prefix (default ../work/ios-deps/<target>)')
+    ap.add_argument('--unsigned', action='store_true',
+                    help='build a device .app without applying the project signing step')
     ap.add_argument('--d3d9metal', type=Path,
                     help='libd3d9metal.a for this target (default: "d3d9metal_ios" of config/local.json, '
                          'one path per target: {"device": ..., "sim": ...}); without it, OpenGL only')
@@ -145,7 +147,10 @@ def main():
     if args.target == 'sim':
         subprocess.run(['codesign', '-s', '-', '-f', str(app)], check=True)
     else:
-        subprocess.run([sys.executable, str(ROOT / 'ios/signing/sign.py'), str(app)], check=True)
+        if not args.unsigned:
+            subprocess.run([sys.executable, str(ROOT / 'ios/signing/sign.py'), str(app)], check=True)
+        else:
+            print('signature: skipped (--unsigned)')
     size = (app / game['ios_executable']).stat().st_size
     print(f'{app} : exécutable {size / 1e6:.0f} Mo, {time.time() - started:.0f} s au total')
     print(f'rendu Metal : {d3d9metal}' if d3d9metal else 'rendu Metal : absent (OpenGL seulement, voir --d3d9metal)')
