@@ -1,4 +1,4 @@
-name: Build Portal 2 iOS
+name: Build Portal 2 iOS (personal build)
 
 on:
   workflow_dispatch:
@@ -7,8 +7,21 @@ permissions:
   contents: read
 
 jobs:
+  privacy-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep Portal 2 build artifacts private
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "${REPOSITORY_PRIVATE}" != "true" ]; then
+            echo "::error::This build creates a binary containing Portal 2 code. Run it only from a private repository; do not publish the IPA or game files."
+            exit 1
+          fi
+
   build-portal2-ios:
-    runs-on: macos-15
+    needs: privacy-check
+    runs-on: xcode-27
     timeout-minutes: 360
 
     env:
@@ -21,46 +34,62 @@ jobs:
       - name: Check private Linux depot URL
         run: |
           if [ -z "${P2_LINUX_DEPOT_URL}" ]; then
-            echo "::error::Set the P2_LINUX_DEPOT_URL repository secret first."
+            echo "::error::Set the P2_LINUX_DEPOT_URL repository secret to a direct archive URL for your own Portal 2 Linux depot."
             exit 1
           fi
+
+      - name: Check Apple toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+          df -h
 
       - name: Install build tools
         run: |
           brew install cmake ninja
 
-      - name: Download Portal 2 Linux depot
+      - name: Download and validate Portal 2 Linux depot
         run: |
           set -euo pipefail
-          mkdir -p /tmp/p2-linux
-          curl --fail --location --retry 3 "${P2_LINUX_DEPOT_URL}" -o /tmp/portal2-linux.tar
-          if file /tmp/portal2-linux.tar | grep -qi 'Zip archive'; then
-            mkdir -p /tmp/p2-linux/unpacked
-            unzip -q /tmp/portal2-linux.tar -d /tmp/p2-linux/unpacked
+          ARCHIVE="$RUNNER_TEMP/portal2-linux-depot"
+          UNPACKED="$RUNNER_TEMP/p2-linux/unpacked"
+          mkdir -p "$UNPACKED"
+
+          curl --fail --location --retry 3 --retry-all-errors \
+            "$P2_LINUX_DEPOT_URL" -o "$ARCHIVE"
+
+          if unzip -tq "$ARCHIVE" >/dev/null 2>&1; then
+            unzip -q "$ARCHIVE" -d "$UNPACKED"
+          elif tar -tf "$ARCHIVE" >/dev/null 2>&1; then
+            tar -xf "$ARCHIVE" -C "$UNPACKED"
           else
-            mkdir -p /tmp/p2-linux/unpacked
-            tar -xf /tmp/portal2-linux.tar -C /tmp/p2-linux/unpacked
+            echo "::error::The secret URL did not return a supported ZIP or TAR archive. Use a direct file-download URL, not a web page."
+            exit 1
           fi
 
           LINUX_ROOT="$(
             python3 - <<'PY'
           from pathlib import Path
-          root = Path("/tmp/p2-linux/unpacked")
-          candidates = list(root.rglob("bin/linux32/engine.so"))
-          for engine in candidates:
-              p = engine.parent.parent.parent
-              if (p / "bin/linux32/engine.so").is_file() and (p / "portal2/bin/linux32/server.so").is_file():
-                  print(p)
+          root = Path("${RUNNER_TEMP}/p2-linux/unpacked")
+          for engine in root.rglob("bin/linux32/engine.so"):
+              candidate = engine.parent.parent.parent
+              if (candidate / "portal2/bin/linux32/server.so").is_file():
+                  print(candidate)
                   break
           else:
-              raise SystemExit("Could not find a complete Portal 2 Linux depot (engine.so + portal2/bin/linux32/server.so)")
+              raise SystemExit("Could not find a Portal 2 Linux depot (bin/linux32/engine.so and portal2/bin/linux32/server.so are required)")
           PY
           )"
-          echo "linux_root=$LINUX_ROOT"
+
+          echo "Found Portal 2 Linux depot at: $LINUX_ROOT"
           echo "LINUX_ROOT=$LINUX_ROOT" >> "$GITHUB_ENV"
+          rm -f "$ARCHIVE"
 
       - name: Write local build config
         run: |
+          set -euo pipefail
           mkdir -p config
           python3 - <<'PY'
           import json, os
@@ -72,7 +101,7 @@ jobs:
           }
           with open("config/local.json", "w") as f:
               json.dump(cfg, f, indent=2)
-              f.write("\n")
+              f.write("\\n")
           PY
 
       - name: Prepare Portal 2 Linux modules
@@ -81,39 +110,40 @@ jobs:
 
       - name: Build iOS dependencies
         run: |
-          P2_IOS_DEPS="$GITHUB_WORKSPACE/../work/ios-deps"
-          export P2_IOS_DEPS
+          set -euo pipefail
+          export P2_IOS_DEPS="$GITHUB_WORKSPACE/../work/ios-deps"
           bash ios/deps/build.sh device
 
       - name: Build unsigned arm64 iPhone app
         run: |
-          python3 tools/build_ios.py             --game portal2             --target device             --release             --unsigned             --deps "$GITHUB_WORKSPACE/../work/ios-deps/device"
+          set -euo pipefail
+          python3 tools/build_ios.py \
+            --game portal2 \
+            --target device \
+            --release \
+            --unsigned \
+            --jobs 3 \
+            --deps "$GITHUB_WORKSPACE/../work/ios-deps/device"
 
-      - name: Package IPA
+      - name: Verify and package IPA
         run: |
           set -euo pipefail
-          rm -rf /tmp/ipa
-          mkdir -p /tmp/ipa/Payload
-          cp -R build/ios/device/Portal2.app /tmp/ipa/Payload/
-          cd /tmp/ipa
+          APP="build/ios/device/Portal2.app"
+          test -d "$APP"
+          test -s "$APP/portal2"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist"
+          file "$APP/portal2"
+
+          rm -rf "$RUNNER_TEMP/ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
           /usr/bin/zip -qry "$GITHUB_WORKSPACE/Portal2-iOS-unsigned.ipa" Payload
 
-      - name: Upload IPA
+      - name: Upload personal IPA
         uses: actions/upload-artifact@v4
         with:
           name: Portal2-iOS-unsigned
           path: Portal2-iOS-unsigned.ipa
           retention-days: 1
           if-no-files-found: error
-
-      - name: Upload build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Portal2-iOS-build-logs
-          path: |
-            build/ios/device/
-            build/game/
-            /tmp/p2-linux/
-          retention-days: 1
-          if-no-files-found: ignore
