@@ -22,6 +22,7 @@
 #include "metal_ios.h"
 #include "scene_ios.h"
 #include "settings.h"
+#include "launcher_ios.h"
 
 int p2_main(int argc, char **argv);
 
@@ -173,5 +174,5 @@ int main(int argc, char **argv) {
     }
     arguments[count] = NULL;
     fprintf(stderr, "[ios] %d arguments, Steam : stub iOS (%s)\n", count, exe);
-    return p2_main(count, arguments);
+    return rt_ios_launcher_start(count, arguments, p2_main);
 }
