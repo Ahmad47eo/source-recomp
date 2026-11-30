@@ -110,6 +110,9 @@ def main():
     units = [(str(p), runtime_flags + (static if p.name == 'd3d9.c' else [])) for p in sorted(Path('runtime').glob('*.c'))]
     units += [(str(p), runtime_flags) for p in sorted(Path('runtime/ios').glob('*.c'))]
     units += [(str(p), runtime_flags + static + ['-fobjc-arc']) for p in sorted(Path('runtime/ios').glob('*.m'))]
+    # Native setup/launcher UI. It imports the user's game-data folder into Documents/game
+    # and then hands control to the existing native engine entry point.
+    units.append((str(ROOT / 'ios/launcher_ios.m'), runtime_flags + ['-fobjc-arc']))
     units.append(('src/main.c', runtime_flags + ['-Dmain=p2_main', f'-DRT_GAME_PROGRAM="{game["program"]}"']))
     units.append(('ios/main_ios.c', runtime_flags))
     units += [(str(sources / name), generated_flags) for name in sorted(manifest['shards'])]
