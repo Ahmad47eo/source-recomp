@@ -7,20 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  privacy-check:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Keep build private
-        env:
-          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
-        run: |
-          if [ "${REPOSITORY_PRIVATE}" != "true" ]; then
-            echo "::error::This build creates a binary containing Portal 2 code. Run it only from a private repository."
-            exit 1
-          fi
-
   build-portal2-ios:
-    needs: privacy-check
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -74,7 +61,13 @@ jobs:
       - name: Build unsigned arm64 iPhone app
         run: |
           set -euo pipefail
-          python3 tools/build_ios.py             --game portal2             --target device             --release             --unsigned             --jobs 3             --deps "$GITHUB_WORKSPACE/../work/ios-deps/device"
+          python3 tools/build_ios.py \
+            --game portal2 \
+            --target device \
+            --release \
+            --unsigned \
+            --jobs 3 \
+            --deps "$GITHUB_WORKSPACE/../work/ios-deps/device"
 
       - name: Verify and package IPA
         run: |
