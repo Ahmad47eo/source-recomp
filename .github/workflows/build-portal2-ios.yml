@@ -11,9 +11,19 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 360
 
+    env:
+      P2_LINUX_DEPOT_URL: ${{ secrets.P2_LINUX_DEPOT_URL }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Check Linux depot secret
+        run: |
+          if [ -z "${P2_LINUX_DEPOT_URL}" ]; then
+            echo "::error::Missing repository secret P2_LINUX_DEPOT_URL. Add a direct ZIP or TAR download URL for your own Portal 2 Linux depot (depot 661)."
+            exit 1
+          fi
 
       - name: Check Apple toolchain
         run: |
@@ -27,6 +37,74 @@ jobs:
         run: |
           brew install cmake ninja
 
+      - name: Download and validate Portal 2 Linux depot
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/portal2-linux-depot"
+          UNPACKED="$RUNNER_TEMP/p2-linux/unpacked"
+          mkdir -p "$UNPACKED"
+
+          curl --fail --location --retry 3 --retry-all-errors \
+            "$P2_LINUX_DEPOT_URL" -o "$ARCHIVE"
+
+          if unzip -tq "$ARCHIVE" >/dev/null 2>&1; then
+            unzip -q "$ARCHIVE" -d "$UNPACKED"
+          elif tar -tf "$ARCHIVE" >/dev/null 2>&1; then
+            tar -xf "$ARCHIVE" -C "$UNPACKED"
+          else
+            echo "::error::P2_LINUX_DEPOT_URL did not return a supported ZIP or TAR archive."
+            exit 1
+          fi
+
+          LINUX_ROOT="$(
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "p2-linux/unpacked"
+          for engine in root.rglob("bin/linux32/engine.so"):
+              candidate = engine.parent.parent.parent
+              if (candidate / "portal2/bin/linux32/server.so").is_file():
+                  print(candidate)
+                  break
+          else:
+              raise SystemExit(
+                  "Portal 2 Linux depot is incomplete: expected "
+                  "bin/linux32/engine.so and portal2/bin/linux32/server.so"
+              )
+          PY
+          )"
+
+          echo "Validated Portal 2 Linux depot."
+          echo "LINUX_ROOT=$LINUX_ROOT" >> "$GITHUB_ENV"
+          rm -f "$ARCHIVE"
+
+      - name: Write local build config
+        run: |
+          set -euo pipefail
+          mkdir -p config
+          python3 - <<'PY'
+          import json
+          import os
+
+          config = {
+              "game": "portal2",
+              "linux_root": os.environ["LINUX_ROOT"],
+              "steam_appid": 620,
+              "depot_id": 661,
+              "game_source": "device-local-import"
+          }
+          with open("config/local.json", "w", encoding="utf-8") as output:
+              json.dump(config, output, indent=2)
+              output.write("\n")
+          PY
+
+      - name: Prepare Portal 2 Linux modules
+        run: |
+          set -euo pipefail
+          python3 tools/gameprep.py --game portal2 --config config/local.json
+          test -s build/game/prep/layout.json
+
       - name: Check local-import launcher
         run: |
           set -euo pipefail
@@ -34,23 +112,6 @@ jobs:
           grep -q "Import Portal 2 Folder" ios/launcher_ios.m
           grep -q "Documents/game" ios/launcher_ios.m
           grep -q "UIDocumentPickerViewController" ios/launcher_ios.m
-
-      - name: Write build config
-        run: |
-          set -euo pipefail
-          mkdir -p config
-          python3 - <<'PY'
-          import json
-          cfg = {
-              "game": "portal2",
-              "steam_appid": 620,
-              "depot_id": 661,
-              "game_source": "device-local-import"
-          }
-          with open("config/local.json", "w") as f:
-              json.dump(cfg, f, indent=2)
-              f.write("\n")
-          PY
 
       - name: Build iOS dependencies
         run: |
