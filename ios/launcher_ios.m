@@ -77,7 +77,7 @@
     self.logView.text = @"[INFO] Portal 2 Natif Launcher\n[INFO] Waiting for game data...\n";
     self.logView.backgroundColor = [UIColor secondarySystemBackgroundColor];
     self.logView.layer.cornerRadius = 10;
-    self.logView.heightAnchor.constraintEqualToConstant: 220].active = YES;
+    [self.logView.heightAnchor constraintEqualToConstant:220].active = YES;
 
     [stack addArrangedSubview:title];
     [stack addArrangedSubview:subtitle];
